@@ -1,0 +1,55 @@
+name: oci-a1-retry
+# Tries to create an Oracle Always Free A1 VM (2x12, then 1x6) for ~8 minutes every 15 minutes.
+# On success: Telegram note with the IP, then this workflow disables itself.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: oci-a1-retry
+  cancel-in-progress: false
+
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q oci==2.194.0
+      - name: Write OCI config (from secrets)
+        env:
+          OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
+          OCI_KEY: ${{ secrets.OCI_KEY }}
+          SSH_PUB: ${{ secrets.SSH_PUB }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          mkdir -p ~/.oci && umask 077
+          printf '%s\n' "$OCI_KEY" > ~/.oci/oci_api_key.pem
+          printf '%s\n' "$OCI_CONFIG" | sed "s#^key_file=.*#key_file=$HOME/.oci/oci_api_key.pem#" > ~/.oci/config
+          printf '%s\n' "$SSH_PUB" > ~/ssh.pub
+          printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n' "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_CHAT_ID" > .env
+      - name: Try to create the VM
+        id: try
+        run: |
+          set +e
+          python -u oracle/oci_autocreate.py --ssh-pub ~/ssh.pub --deadline-min 8 --min-wait 45 --max-wait 75 --redact
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ $code -eq 0 ] || [ $code -eq 3 ]; then exit 0; else exit $code; fi
+      - name: Stop retrying after success
+        if: steps.try.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow disable oci-a1-retry -R "$GITHUB_REPOSITORY"
+      - name: Clean up
+        if: always()
+        run: rm -rf ~/.oci ~/ssh.pub .env

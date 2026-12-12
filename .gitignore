@@ -1,0 +1,4 @@
+.env
+*.pem
+oracle/instance_*.json
+__pycache__/
